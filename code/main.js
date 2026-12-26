@@ -2,6 +2,7 @@ import Phaser from "./lib/phaser.js";
 import { MainScene } from "./scenes/main_scenes.js";
 import { MainMenuScene } from "./scenes/mainmenu_scenes.js";
 import { PreloadScene } from "./scenes/preload_scenes.js";
+import { PauseScene } from "./scenes/pause.js";
 import { SCENE_KEYS } from "./scenes/scene-keys.js";
 
 const game = new Phaser.Game({
@@ -27,3 +28,4 @@ const game = new Phaser.Game({
 game.scene.add(SCENE_KEYS.PRELOAD_SCENE, PreloadScene, true);
 game.scene.add(SCENE_KEYS.MAINMENU_SCENE, MainMenuScene);
 game.scene.add(SCENE_KEYS.MAIN_SCENE, MainScene);
+game.scene.add(SCENE_KEYS.PAUSE_SCENE, PauseScene); // last, so it is drawn on top

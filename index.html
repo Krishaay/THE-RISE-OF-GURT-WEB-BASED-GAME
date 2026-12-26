@@ -4,22 +4,33 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <title>THE GAME</title>
     <style>
         html, body, .container{
             margin: 0px;
-            height: 100vh;
-            width: 100vw;
+            height: 100dvh;
+            width: 100dvw;
             overflow: hidden;
             background-color: rgb(20, 20, 20);
             touch-action:none;
         }
     </style>
-    <script src="//cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
 </head>
 
 <body>
     <div class="container" id="game_container"></div>
+    <script>
+        // Browsers block modules and asset loading when the page is opened as a file.
+        if (location.protocol === 'file:') {
+            document.getElementById('game_container').innerHTML =
+                '<p style="color:#fff;font:20px sans-serif;text-align:center;margin:0;padding:40px">' +
+                'The game needs a local server. Close this page and double-click <b>start-game.bat</b> instead.</p>';
+        }
+    </script>
     <script src="code/main.js" type="module"></script>
 </body>
 </html>

@@ -43,15 +43,15 @@
             "scaleInEditor": 1
         },
         "map.tmj": {
-            "scale": 1.5,
-            "selectedLayer": 8,
+            "scale": 1,
+            "selectedLayer": 6,
             "viewCenter": {
-                "x": 15023,
-                "y": 19374.333333333332
+                "x": 7136.5,
+                "y": 9956.5
             }
         },
         "map.tmj#Slates": {
-            "scaleInDock": 1
+            "scaleInDock": 0.75
         },
         "map.tmj#collisionBlocks": {
             "scaleInDock": 1,
@@ -61,7 +61,7 @@
             "scaleInDock": 1
         },
         "map.tmj#hyptosis": {
-            "scaleInDock": 2,
+            "scaleInDock": 0.33,
             "scaleInEditor": 1
         },
         "map.tmj#terrain": {
@@ -76,8 +76,10 @@
             "scaleInEditor": 1
         }
     },
+    "last.exportedFilePath": "D:/THE GAME/assets/map",
     "last.imagePath": "D:/THE GAME/assets/main_assets",
     "map.height": 3000,
+    "map.lastUsedExportFilter": "All Files (*)",
     "map.lastUsedFormat": "json",
     "map.width": 3000,
     "openFiles": [

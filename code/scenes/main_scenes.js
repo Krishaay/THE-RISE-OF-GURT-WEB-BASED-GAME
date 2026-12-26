@@ -1,6 +1,16 @@
 import Phaser from "../lib/phaser.js";
 import { SCENE_KEYS } from "./scene-keys.js";
-import { Pathfinder } from "./pathfinder.js";
+import { FlowField } from "./flowfield.js";
+import { PlayerCombat } from "./combat.js";
+import { SprintEffects } from "./sprint.js";
+import { ShopMenu } from "./shop.js";
+import { PlayerBow } from "./bow.js";
+import { PlayerBars } from "./bars.js";
+
+const CHASE_RANGE = 350;  // enemies closer than this chase the player
+const AWAKE_RANGE = 600;  // enemies further than this are off screen: hidden and paused
+const ATTACK_RANGE = 20;
+const REPLAN_DELAY = 600; // ms
 
 export class MainScene extends Phaser.Scene{
     constructor()
@@ -17,7 +27,10 @@ export class MainScene extends Phaser.Scene{
         const POTION_FRAME = 146; 
         this.input.addPointer(3);
 
-        const map = this.make.tilemap({key: "map"});
+        const map = this.make.tilemap({
+            key: "map",
+            insertNull: true // no Tile objects for empty cells (saves ~1.6 million objects)
+        });
         const tileset1 = map.addTilesetImage('hyptosis', 'hyptosis');
         const tileset2 = map.addTilesetImage('Slates', 'Slates');
         const tileset3 = map.addTilesetImage('terrain', 'terrain');
@@ -38,7 +51,7 @@ export class MainScene extends Phaser.Scene{
 
         collisionLayer.setCollisionFromCollisionGroup()
         collisionLayer.setCollisionByProperty({ collides: true });
-        this.matter.world.convertTilemapLayer(collisionLayer);
+        this.createWallBodies(collisionLayer, waterLayer);
 
         collisionLayer.setVisible(false);
         this.enemies = [];
@@ -53,11 +66,11 @@ export class MainScene extends Phaser.Scene{
 
         this.isMobile = this.sys.game.device.input.touch;
 
+        this.wasPaused = false;
+        this.releaseJoystick = null;
         this.mobileControls = {
-            up: false,
-            down: false,
-            left: false,
-            right: false,
+            moveX: 0,
+            moveY: 0,
             attack: false,
             sprint: false,
             potion: false
@@ -79,7 +92,7 @@ export class MainScene extends Phaser.Scene{
                 this.grid[y][x] = tile && tile.collides ? 1 : 0;
             }
         }            
-        this.pathfinder = new Pathfinder(this.grid);
+        this.flowField = new FlowField(this.grid);
 
         this.vxp = 0;
         this.vyp = 0;
@@ -175,32 +188,6 @@ export class MainScene extends Phaser.Scene{
             frameRate: 1
         });
 
-        createOnce('attack-down', {
-            frames: this.anims.generateFrameNumbers('sword', { start: 0, end: 2 }),
-            frameRate: 12,
-            repeat: 0
-        });
-
-        createOnce('attack-left', {
-            frames: this.anims.generateFrameNumbers('sword', { start: 3, end: 5 }),
-            frameRate: 12,
-            repeat: 0
-        });
-
-        createOnce('attack-right', {
-            frames: this.anims.generateFrameNumbers('sword', { start: 6, end: 8 }),
-            frameRate: 12,
-            repeat: 0
-        });
-
-        createOnce('attack-up', {
-            frames: this.anims.generateFrameNumbers('sword', { start: 9, end: 11 }),
-            frameRate: 12,
-            repeat: 0
-        });
-
-
-
         this.keys = this.input.keyboard.addKeys({
             up: Phaser.Input.Keyboard.KeyCodes.W,
             down: Phaser.Input.Keyboard.KeyCodes.S,
@@ -212,7 +199,7 @@ export class MainScene extends Phaser.Scene{
         this.sprintKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SHIFT);
 
 
-        this.player = this.matter.add.sprite(447*32, 582*32, 'player', 1);
+        this.player = this.matter.add.sprite(7904, 9984, 'player', 1);
         this.player.setRectangle(this.player.width * 0.5, this.player.height * 0.25, {
             chamfer: 0,
         });
@@ -223,16 +210,12 @@ export class MainScene extends Phaser.Scene{
         this.cameras.main.startFollow(this.player, true, 1, 1);
         this.cameras.main.setRoundPixels(true);
         this.cameras.main.setZoom(1.5);
+        this.cameras.main.fadeIn(400);
 
         ForegroundLayer1.setDepth(100000000);
         ForegroundLayer2.setDepth(100000001);
         this.player.setDepth(5);
         this.player.setMass(5);
-
-        this.sword = this.add.sprite(this.player.x, this.player.y, 'sword');
-        this.sword.setVisible(false); // hidden until attack
-        this.sword.setDepth(6);
-
 
         //shopkeeper
         this.anims.create({
@@ -242,7 +225,7 @@ export class MainScene extends Phaser.Scene{
             repeat: -1
         });
 
-        this.shopkeeper = this.matter.add.sprite(14554, 18388, 'shopkeeper', 1);
+        this.shopkeeper = this.matter.add.sprite(8154, 9748, 'shopkeeper', 1);
         this.shopkeeper.body.allowGravity = false;
         this.shopkeeper.play('shop_idle');
         this.shopkeeper.setVisible(false);
@@ -255,18 +238,7 @@ export class MainScene extends Phaser.Scene{
         this.playermaxHealth = 100;
         this.playerhealth = 100;
 
-        this.healthBarBg = this.add.rectangle(20, 20, 204, 20, 0x222222)
-            .setScrollFactor(0)
-            .setOrigin(0)
-            .setDepth(10000000010);
-
-        this.healthBar = this.add.rectangle(22, 22, 200, 16, 0x00ff00)
-            .setScrollFactor(0)
-            .setOrigin(0)
-            .setDepth(100000000011);
-
-        this.healthBarBg.setPosition(190, 110);
-        this.healthBar.setPosition(192, 112);
+        this.bars = new PlayerBars(this);
 
 
         //stamina
@@ -275,19 +247,8 @@ export class MainScene extends Phaser.Scene{
         this.staminaRegenRate = 10;
         this.staminaRegenDelay = 1000; //1 sec delay
         this.lastStaminaUseTime = 0;
-
-        this.staminaBarBg = this.add.rectangle(20, 50, 204, 14, 0x222222)
-            .setScrollFactor(0)
-            .setOrigin(0)
-            .setDepth(10000000010);
-
-        this.staminaBar = this.add.rectangle(22, 52, 200, 10, 0x00ffff)
-            .setScrollFactor(0)
-            .setOrigin(0)
-            .setDepth(100000000011);
-
-        this.staminaBarBg.setPosition(190, 135-7);
-        this.staminaBar.setPosition(192, 137-7);
+        this.updateHealthBar();
+        this.updateStaminaBar();
 
 
         //potions
@@ -308,11 +269,29 @@ export class MainScene extends Phaser.Scene{
         .setDepth(1000000000000001);
 
 
+        //arrows (hidden until the player owns a bow)
+        this.arrowIcon = this.add.sprite(201, 216, 'items', 99)
+            .setScrollFactor(0)
+            .setScale(0.8)
+            .setDepth(1000000000000005)
+            .setVisible(false);
+        this.arrowCountText = this.add.text(212, 203, "x0", {
+            fontSize: "20px",
+            fontFamily: "Arial",
+            color: "#ffffff",
+            stroke: "#000000",
+            strokeThickness: 3,
+        })
+        .setScrollFactor(0)
+        .setDepth(1000000000000001)
+        .setVisible(false);
+
+
         //score
         this.score = 0;
         this.scoreText = null;
         this.scoreText = this.add.text(
-            this.cameras.main.width - 190, 
+            this.cameras.main.width - 222, // leaves room for the pause button
             105,                       
             'Score: 0',
             {
@@ -353,29 +332,30 @@ export class MainScene extends Phaser.Scene{
 
 
         // interiors
-        this.castle = new Phaser.Geom.Rectangle(14112, 13280, 864, 350);
-        this.tavern = new Phaser.Geom.Rectangle(14422, 18326, 404, 298);
-        this.townhall = new Phaser.Geom.Rectangle(13952, 19584, 832, 352);
-        this.weaponsmith = new Phaser.Geom.Rectangle(13120, 18368, 336, 220);
+        this.castle      = new Phaser.Geom.Rectangle(7712, 4640, 864, 350);
+        this.tavern      = new Phaser.Geom.Rectangle(8022, 9686, 404, 298);
+        this.townhall    = new Phaser.Geom.Rectangle(7552, 10944, 832, 352);
+        this.weaponsmith = new Phaser.Geom.Rectangle(6720, 9728, 336, 220);
 
 
         // shopping
-        this.shopText = this.add.text(230, 250, "Press E to talk", {
+        this.shopText = this.add.text(this.cameras.main.width / 2, 440, "", {
+            fontFamily: "Georgia, serif",
             fontSize: "16px",
-            fill: "#fff",
-            backgroundColor: "#0008"
+            color: "#f3e6cc",
+            backgroundColor: "#3d2616",
+            padding: { x: 12, y: 6 }
         });
+        this.shopText.setOrigin(0.5);
+        this.shopText.setDepth(100000000011);
         this.shopText.setVisible(false);
         this.shopText.setScrollFactor(0);
-
-        this.input.keyboard.on("keydown-E", () => {
-            if (this.isNearShop) {
-                this.openShopMenu();
-            }
-        });
+        this.setupPause(); // before the shop, so Esc closes an open shop instead of pausing
+        this.shop = new ShopMenu(this);
 
         //purchase areas
-        this.tavernshop = new Phaser.Geom.Rectangle(14496, 18432, 96, 64);
+        this.tavernshop  = new Phaser.Geom.Rectangle(8096, 9792, 96, 64);
+        this.smithshop   = new Phaser.Geom.Rectangle(6752, 9850, 128, 54);
 
 
         // shadows
@@ -455,19 +435,43 @@ export class MainScene extends Phaser.Scene{
 
         this.sortables = this.add.group();
         this.sortables.add(this.player);
-        this.sortables.add(this.sword);
+        this.combat = new PlayerCombat(this);
+        this.bow = new PlayerBow(this, (x, y) => this.isArrowWall(x, y));
+        this.sprintEffects = new SprintEffects(this);
         this.lastDirection = 'down';
 
         const enemyPositions = [
-            {x: 468*32, y: 462*32},
-            {x: 481*32, y: 486*32},
-            {x: 476*32, y: 500*32},
-            {x: 461*32, y: 514*32},
-            {x: 444*32, y: 545*32},
-            {x: 445*32, y: 542*32},
-            {x: 400*32, y: 526*32},
-            {x: 401*32, y: 544*32},
-        ]
+            { x: 8576, y: 6144 }, // 468,462
+            { x: 8992, y: 6912 }, // 481,486
+            { x: 8832, y: 7360 }, // 476,500
+            { x: 8352, y: 7808 }, // 461,514
+            { x: 7808, y: 8800 }, // 444,545
+            { x: 7840, y: 8704 }, // 445,542
+            { x: 6400, y: 8192 }, // 400,526
+            { x: 6432, y: 8768 }, // 401,544
+
+            // farm roads
+            { x: 6352, y: 9168 },
+            { x: 6000, y: 8688 },
+            { x: 7536, y: 8784 },
+            { x: 6640, y: 8368 },
+            { x: 6992, y: 8112 },
+            { x: 7280, y: 8240 },
+            { x: 7056, y: 7728 },
+            { x: 7696, y: 7568 },
+            { x: 7920, y: 7888 },
+            { x: 8272, y: 7344 },
+            { x: 8080, y: 8144 },
+            { x: 8240, y: 9008 },
+
+            // north road, village and castle
+            { x: 8208, y: 5840 },
+            { x: 9008, y: 6416 },
+            { x: 9104, y: 6128 },
+            { x: 8176, y: 5456 },
+            { x: 7632, y: 5296 },
+            { x: 8688, y: 5136 },
+        ];
 
         enemyPositions.forEach(pos => {
             const enemy = this.matter.add.sprite(pos.x, pos.y, 'enemy1-walk', 0);
@@ -482,13 +486,14 @@ export class MainScene extends Phaser.Scene{
             enemy.health = 100;
             enemy.attacking = false;
             enemy.isDead = false;
-            enemy.path = [];
             enemy.nextPoint = null;
-            enemy.pathCooldown = 0;
+            enemy.replanAt = 0;
+            enemy.asleep = false;
             enemy.speed = 1.5;
             enemy.spawnX = pos.x;
             enemy.spawnY = pos.y;
-            enemy.lastHitTime = 0; // Add this to prevent undefined error
+            enemy.knockUntil = 0;
+            enemy.alertUntil = 0; // chases from any distance until then (set when shot)
 
             const shadow = this.add.image(enemy.x, enemy.y, 'shadow');
             shadow.setOrigin(0.5, 0.5);
@@ -496,25 +501,13 @@ export class MainScene extends Phaser.Scene{
             enemy.shadow = shadow;
 
             this.enemies.push(enemy);
-            this.sortables.add(enemy); 
         });
         
-        this.time.addEvent({
-            delay: 1000,
-            callback: () => this.updateEnemyPath(),
-            loop: true
-        });
-
         this.enemySpeed = 0.85;
 
 
         this.buildLayer2 = buildLayer2;
         this.topsLayer   = topsLayer;
-
-        this.enemies.forEach(enemy => {
-            this.sortables.add(enemy);
-        });
-
 
         this.lastDamageTime = 0;
         this.damageCooldown = 100;
@@ -544,33 +537,85 @@ export class MainScene extends Phaser.Scene{
 
     }
 
+    setupPause() {
+        const x = this.cameras.main.width - 192, y = 116;
+        const icon = this.add.graphics().setScrollFactor(0).setDepth(100000000011);
+        icon.fillStyle(0x1c100a).fillRect(x - 14, y - 14, 28, 28);
+        icon.fillStyle(0xd4af37).fillRect(x - 13, y - 13, 26, 26);
+        icon.fillStyle(0x6b4226).fillRect(x - 11, y - 11, 22, 22);
+        icon.fillStyle(0xf3e6cc).fillRect(x - 6, y - 6, 4, 12).fillRect(x + 2, y - 6, 4, 12);
+        // the touch area is bigger than the picture
+        this.add.rectangle(x, y, 44, 44, 0, 0).setScrollFactor(0).setDepth(1000000001)
+            .setInteractive({ useHandCursor: true })
+            .on('pointerdown', () => this.pauseGame());
+
+        for (const key of ['ESC', 'P']) {
+            this.input.keyboard.on('keydown-' + key, event => {
+                if (!event.repeat) this.pauseGame();
+            });
+        }
+
+        // also pause when the player switches tab or app
+        const onHidden = () => this.pauseGame();
+        this.game.events.on(Phaser.Core.Events.HIDDEN, onHidden);
+        this.events.once('shutdown', () => this.game.events.off(Phaser.Core.Events.HIDDEN, onHidden));
+    }
+
+    pauseGame() {
+        if (this.player.dead || this.shop.isOpen || !this.scene.isActive()) return;
+
+        // let go of everything: a key released during the pause would otherwise stay pressed
+        this.input.keyboard.resetKeys();
+        this.bow.drawing = false;
+        if (this.releaseJoystick) this.releaseJoystick();
+        this.mobileControls.sprint = false;
+        this.mobileControls.bow = false;
+
+        this.wasPaused = true;
+        this.scene.launch(SCENE_KEYS.PAUSE_SCENE);
+        this.scene.pause();
+    }
+
+    // The game clock keeps running during a pause, so move every stored time along with it.
+    skipPausedTime(ms) {
+        this.lastStaminaUseTime += ms;
+        this.lastDamageTime += ms;
+        this.combat.lastSwingEnd += ms;
+        for (const enemy of this.enemies) {
+            for (const key of ['freezeUntil', 'knockStart', 'knockUntil', 'alertUntil', 'replanAt']) {
+                if (enemy[key]) enemy[key] += ms;
+            }
+        }
+    }
+
     update(time, delta){
+        if (this.wasPaused) {
+            this.wasPaused = false;
+            this.skipPausedTime(Math.max(0, time - this.lastUpdate - delta));
+        }
+        this.lastUpdate = time;
+
         this.player.setVelocity(0);
         let baseSpeed = 110;
         let speed = baseSpeed;
         let sprinting = false;
         const dist = (speed * delta) / 1000;
 
-        this.sword.setPosition(this.player.x, this.player.y);
-
+        // setDepth makes Phaser re-sort everything, so only call it on a real change
         this.sortables.getChildren().forEach(child => {
-            child.setDepth(child.y);
+            if (child.depth !== child.y) child.setDepth(child.y);
         });
 
-        this.playerShadow.setPosition(
-            this.player.x,
-            this.player.y + (this.player.height * (1 - this.player.originY)) - 1
-        );
-        this.playerShadow.setDepth(this.player.depth - 1);
+        if (this.playerShadow.depth !== this.player.depth - 1) {
+            this.playerShadow.setDepth(this.player.depth - 1);
+        }
 
         this.playerShadow.setPosition(this.player.x, this.player.y);
 
-        this.enemies.forEach(enemy => {
-            enemy.shadow.setPosition(enemy.x, enemy.y);
-        });
-
         let vx = 0;
         let vy = 0;
+        vx = this.mobileControls.moveX;
+        vy = this.mobileControls.moveY;
         if((this.keys.left.isDown || this.arrowKeys.left.isDown || this.mobileControls.left ) && (this.keys.right.isDown || this.arrowKeys.right.isDown || this.mobileControls.right))
         {
             if(this.vxp == 1)
@@ -607,6 +652,14 @@ export class MainScene extends Phaser.Scene{
             vy = 1;
         }
 
+        vx = Math.abs(vx) < 0.2 ? 0 : Math.sign(vx);
+        vy = Math.abs(vy) < 0.2 ? 0 : Math.sign(vy);
+
+        if (this.shop.isOpen) {
+            vx = 0;
+            vy = 0;
+        }
+
         let direction = null;
         if (vx !== 0 || vy !== 0) {
             if (vx === 0 && vy < 0) direction = 'up';
@@ -619,14 +672,7 @@ export class MainScene extends Phaser.Scene{
             else if (vx < 0 && vy > 0) direction = 'downleft';
         }
 
-        if (!direction) {
-            this.player.anims.play('idle-' + this.lastDirection, true);
-        } else {
-            this.player.anims.play('walk-' + direction, true);
-            this.lastDirection = direction;
-        }
-
-        if ((this.sprintKey.isDown || this.mobileControls.sprint) && this.playerStamina > 5 && (vx !== 0 || vy !== 0)) {
+        if ((this.sprintKey.isDown || this.mobileControls.sprint) && this.playerStamina > 5 && (vx !== 0 || vy !== 0) && !this.bow.drawing) {
             sprinting = true;
             speed = 150;
             this.playerStamina -= 20 * (delta / 1000);
@@ -640,7 +686,18 @@ export class MainScene extends Phaser.Scene{
             }
         }
         this.updateStaminaBar();
+        this.bars.update(delta);
 
+        const running = sprinting && !this.combat.attacking && !this.player.dead;
+        if (this.combat.attacking || this.player.dead) {
+            // the swing controls the player's pose and facing
+        } else if (!direction) {
+            this.player.anims.play('idle-' + this.lastDirection, true);
+        } else {
+            this.player.anims.play((running ? 'run-' : 'walk-') + direction, true);
+            this.lastDirection = direction;
+        }
+        this.sprintEffects.update(running, direction, delta);
 
         if(vx != 0){this.vxp = vx;}
         if(vy != 0){this.vyp = vy;}
@@ -652,9 +709,11 @@ export class MainScene extends Phaser.Scene{
         }
         this.player.setFixedRotation();
 
+        speed *= this.bow.moveScale;
         const velX = vx * speed * (delta / 1000);
         const velY = vy * speed * (delta / 1000);
-        this.player.setVelocity(velX , velY);
+        const velocity = this.combat.adjustVelocity(velX, velY, delta);
+        this.player.setVelocity(velocity.x, velocity.y);
 
         if (Phaser.Input.Keyboard.JustDown(this.attackKey)) {
             this.attackMelee();
@@ -677,119 +736,27 @@ export class MainScene extends Phaser.Scene{
             this.shopkeeper.setVisible(false);
         }
 
-        this.isNearShop = false;
-
-        const goodsshop = Phaser.Geom.Rectangle.Contains(this.tavernshop, this.player.x, this.player.y);
-        if(goodsshop)
+        const atCounter = area => Phaser.Geom.Rectangle.Contains(area, this.player.x, this.player.y);
+        this.nearShop = atCounter(this.tavernshop) ? 'potions' : atCounter(this.smithshop) ? 'smith' : null;
+        if(this.nearShop)
         {
-            this.isNearShop = true;
-            if(this.isMobile)
-            {
-                this.shopText.setText("Tap 💬 to talk");
-            }
-            else
-            {
-                this.shopText.setText("Press E to talk");
-            }
-            this.shopText.setVisible(true);
+            this.shopText.setText(this.isMobile ? "Tap 💬 to talk" : "Press E to talk");
         }
-        else{
-            this.shopText.setVisible(false);
-            this.isNearShop = false;
-        }
+        this.shopText.setVisible(!!this.nearShop && !this.shop.isOpen);
 
         if(this.btnTalk)
         {
             const visible =
-                this.isMobile && this.isNearShop;
+                this.isMobile && !!this.nearShop && !this.shop.isOpen;
 
             this.btnTalk.setVisible(visible);
             this.btnTalk.label.setVisible(visible);
         }
 
 
-        if (this.sword.visible) {
-        this.sword.setPosition(this.player.x + this.offsetX, this.player.y + this.offsetY);
-            if (this.attackHitbox) {
-                this.matter.body.setPosition(
-                    this.attackHitbox,
-                    { x: this.player.x + this.offsetX, y: this.player.y + this.offsetY }
-                );
-            }
-        }
-
-        this.enemies.forEach(enemy => {
-    if (enemy.isDead) return;
-
-    const distanceToPlayer = Phaser.Math.Distance.Between(enemy.x, enemy.y, this.player.x, this.player.y);
-
-    // shadow
-    enemy.shadow.setPosition(enemy.x, enemy.y + (enemy.height * (1 - enemy.originY)) - 1);
-    enemy.shadow.setDepth(enemy.depth - 1);
-
-    // If player is close enough to chase
-    if (distanceToPlayer < 350) {
-            if (this.time.now > enemy.pathCooldown) {
-                this.computeEnemyPath(enemy);
-                enemy.pathCooldown = this.time.now + 600;
-            }
-
-            if (!enemy.nextPoint && enemy.path.length > 0) {
-                enemy.nextPoint = enemy.path.shift();
-            }
-
-            if (enemy.nextPoint) {
-                const tx = enemy.nextPoint.x * 32 + 16;
-                const ty = enemy.nextPoint.y * 32 + 16;
-                const dx = tx - enemy.x;
-                const dy = ty - enemy.y;
-                const dist = Math.hypot(dx, dy);
-
-                if (dist < 12) {
-                    enemy.nextPoint = null;
-                } else {
-                    enemy.setStatic(false);
-
-                    const dt = this.game.loop.delta; 
-                    const vel = (enemy.speed * dt) / 16; 
-                    enemy.setVelocity((dx / dist) * vel, (dy / dist) * vel);
-
-                    if (Math.abs(dx) > Math.abs(dy)) {
-                        enemy.anims.play(dx < 0 ? "enemy1-walk-left" : "enemy1-walk-right", true);
-                    } else {
-                        enemy.anims.play(dy < 0 ? "enemy1-walk-up" : "enemy1-walk-down", true);
-                    }
-                    return;
-                }
-            }
-
-            if (distanceToPlayer < 20) {
-                enemy.setVelocity(0);
-                enemy.setStatic(true);
-                if (!enemy.attacking) this.enemyAttack(enemy);
-            }
-        } else {
-            enemy.setVelocity(0);
-            enemy.setStatic(true);
-            if (enemy.anims.currentAnim?.key !== "enemy1-idle") {
-                enemy.anims.play("enemy1-idle", true);
-            }
-        }
-    });
-
-
-        if (this.attackHitbox) {
-            this.enemies.forEach(enemy => {
-                const distance = Phaser.Math.Distance.Between(
-                    enemy.x, enemy.y,
-                    this.attackHitbox.position.x, this.attackHitbox.position.y
-                );
-                if (distance < 30) {
-                    this.damageEnemy(enemy, 25); // deal 25 damage
-                }
-            });
-        }
-
+        this.combat.update(delta);
+        this.bow.update(delta);
+        this.updateEnemies(delta);
 
         if (Phaser.Input.Keyboard.JustDown(this.potionKey)) {
             this.usePotion();
@@ -798,62 +765,14 @@ export class MainScene extends Phaser.Scene{
     }
 
     attackMelee() {
-        this.time.delayedCall(250, () => {});
-
-        if (this.playerStamina < 10) return;
-        this.playerStamina -= 10;
-        // this.lastStaminaUseTime = this.time.now;
-        this.updateStaminaBar();
-
-        if (this.isAttacking) return;
-        this.isAttacking = true;
-
-        this.sword.setVisible(true);
-
-        let animKey = 'attack-down';
-        this.offsetX = 0; 
-        this.offsetY = 0;
-        const distance = 10;
-
-        if (this.lastDirection === 'up') {
-            animKey = 'attack-up';
-            this.sword.setDepth(2);
-            this.offsetY = -distance - 6;
-        } else if (this.lastDirection === 'left') {
-            animKey = 'attack-left';
-            this.offsetX = -distance;
-        } else if (this.lastDirection === 'right') {
-            animKey = 'attack-right';
-            this.offsetX = distance;
-        } else {
-            this.offsetY = distance;
-        }
-
-        this.sword.anims.play(animKey, true);
-
-        this.attackHitbox = this.matter.add.rectangle(
-            this.player.x + this.offsetX,
-            this.player.y + this.offsetY,
-            24, 24,
-            { isSensor: true, label: 'attackHitbox' }
-        );
-
-        this.time.delayedCall(200, () => {
-            this.matter.world.remove(this.attackHitbox);
-            this.attackHitbox = null;
-        });
-
-        this.sword.once('animationcomplete', () => {
-            this.sword.setVisible(false);
-            this.isAttacking = false;
-        });
+        if (this.shop.isOpen) return;
+        this.combat.attack();
     }
 
     enemyAttack(enemy) {
         if (enemy.attacking) return;
         
         enemy.attacking = true;
-        console.log('enemy attack !!');
 
         let animKey = 'enemy1-attack-down';
         if (Math.abs(this.player.x - enemy.x) > Math.abs(this.player.y - enemy.y)) {
@@ -884,13 +803,11 @@ export class MainScene extends Phaser.Scene{
         });
     }
 
-    damageEnemy(enemy, damage) {
-            const now = this.time.now;
-            if (enemy.isDead || now - enemy.lastHitTime < 300) return; // 300ms cooldown
-            enemy.lastHitTime = now;
+    damageEnemy(enemy, damage, heavy = false) {
+        if (enemy.isDead) return;
 
         enemy.health -= damage;
-        this.showDamageText(enemy.x, enemy.y, `-${damage}`, '#ff3c00');
+        this.showDamageText(enemy.x, enemy.y, `-${damage}`, heavy ? '#ffd23c' : '#ff3c00', heavy ? 22 : 15);
 
         if (enemy.health <= 0) {
             enemy.attacking = false;
@@ -907,6 +824,7 @@ export class MainScene extends Phaser.Scene{
             this.createScorePopup(enemy.x, enemy.y, 100);
 
             enemy.isDead = true;
+            enemy.clearTint();
 
             this.time.delayedCall(20000, () => { // 20 seconds
                 enemy.health = 100;
@@ -921,13 +839,16 @@ export class MainScene extends Phaser.Scene{
             });
 
         } else {
-            enemy.setTint(0xff0000);
-            this.time.delayedCall(150, () => enemy.clearTint());
+            // white flash, then red
+            enemy.setTintFill(0xffffff);
+            this.time.delayedCall(70, () => { if (!enemy.isDead) enemy.setTint(0xff6060); });
+            this.time.delayedCall(180, () => enemy.clearTint());
         }
     }
 
     damagePlayer(amount) {
         if (this.player.dead) return;
+        this.shop.close();
 
         this.playerhealth -= amount;
         this.playerhealth = Phaser.Math.Clamp(this.playerhealth, 0, this.playermaxHealth);
@@ -939,35 +860,68 @@ export class MainScene extends Phaser.Scene{
             this.playerhealth = 0;
             this.updateHealthBar();
             this.player.dead = true;
-            alert("You died !!")
 
+            // Freeze player
             this.player.setTint(0x000000);
             this.player.anims.stop();
             this.player.setStatic(true);
 
-            const w = this.cameras.main.width;
-            const h = this.cameras.main.height;
-            const deathText = this.add.text(this.cameras.main.midPoint.x, this.cameras.main.midPoint.y, 'You Died', {
-                font: '36px Arial',
-                color: '#ff0000',
-                backgroundColor: '#000000aa',
-                padding: { x: 10, y: 10 }
-            }).setOrigin(0.5).setScrollFactor(0);
+            // Dark overlay
+            const overlay = this.add.rectangle(
+                this.cameras.main.width / 2,
+                this.cameras.main.height / 2,
+                this.cameras.main.width,
+                this.cameras.main.height,
+                0x000000,
+                0.75
+            )
+            .setScrollFactor(0)
+            .setDepth(9999999);
 
-            this.time.delayedCall(1000, () => {
-                this.isAttacking = false;
-                this.scene.restart();
+            // YOU DIED text
+            const deathText = this.add.text(
+                this.cameras.main.width / 2,
+                this.cameras.main.height / 2 - 50,
+                "YOU DIED",
+                {
+                    fontSize: "48px",
+                    color: "#ff0000",
+                    fontStyle: "bold"
+                }
+            )
+            .setOrigin(0.5)
+            .setScrollFactor(0)
+            .setDepth(10000000);
+
+            // Main Menu button
+            const menuButton = this.add.text(
+                this.cameras.main.width / 2,
+                this.cameras.main.height / 2 + 40,
+                "Main Menu",
+                {
+                    fontSize: "28px",
+                    backgroundColor: "#333333",
+                    color: "#ffffff",
+                    padding: { x: 20, y: 10 }
+                }
+            )
+            .setOrigin(0.5)
+            .setScrollFactor(0)
+            .setDepth(10000000)
+            .setInteractive({ useHandCursor: true });
+
+            menuButton.on("pointerdown", () => {
+                this.scene.start(SCENE_KEYS.MAINMENU_SCENE);
             });
-        } else {
-            this.player.setTint(0xff0000);
-            this.time.delayedCall(150, () => this.player.clearTint());
+
+            return;
         }
     }
 
-    showDamageText(x, y, amount, color = '#ff3c00') {
+    showDamageText(x, y, amount, color = '#ff3c00', size = 15) {
         const dmgText = this.add.text(x, y - 20, amount, {
             fontFamily: 'Arial',
-            fontSize: '15px',
+            fontSize: `${size}px`,
             color: color,
             stroke: '#000000',
             strokeThickness: 3,
@@ -985,40 +939,11 @@ export class MainScene extends Phaser.Scene{
     }
 
     updateHealthBar() {
-        const maxW = 200;
-        const pct = Phaser.Math.Clamp(this.playerhealth / this.playermaxHealth, 0, 1);
-        this.healthBar.displayWidth = maxW * pct;
-
-        let healthRatio = this.playerhealth / this.playermaxHealth;
-        if (healthRatio > 0.5) {
-            this.healthBar.fillColor = 0x00ff00; // green
-        } else if (healthRatio > 0.25) {
-            this.healthBar.fillColor = 0xffff00; // yellow
-        } else {
-            this.healthBar.fillColor = 0xff0000; // red
-        }
-
-        const col = Phaser.Display.Color.Interpolate.ColorWithColor(
-            new Phaser.Display.Color(255, 0, 0),
-            new Phaser.Display.Color(0, 255, 0),
-            100,
-            Math.round(pct * 100)
-        );
-        this.healthBar.fillColor = Phaser.Display.Color.GetColor(col.r, col.g, col.b);
+        this.bars.setHealth(this.playerhealth, this.playermaxHealth);
     }
 
     updateStaminaBar() {
-        const maxW = 200;
-        const pct = Phaser.Math.Clamp(this.playerStamina / this.playerMaxStamina, 0, 1);
-        this.staminaBar.displayWidth = maxW * pct;
-
-        if (pct > 0.5) {
-            this.staminaBar.fillColor = 0x00ffff;
-        } else if (pct > 0.25) {
-            this.staminaBar.fillColor = 0xffff00; 
-        } else {
-            this.staminaBar.fillColor = 0xff0000;
-        }
+        this.bars.setStamina(this.playerStamina, this.playerMaxStamina);
     }
 
     updateScoreText() {
@@ -1054,77 +979,22 @@ export class MainScene extends Phaser.Scene{
     }
 
 
-    openShopMenu() {
-        if (this.shopUI) return; 
-        const SHOP_DEPTH = 1000000000000010;
-
-        this.shopUI = this.add.rectangle(520, 250, 335, 200, 0x000000, 0.8)
-            .setScrollFactor(0)
-            .setDepth(SHOP_DEPTH);
-
-        this.shopTitle = this.add.text(380, 180, "Shopkeeper", {
-            fontSize: "22px",
-            fill: "#fff"
-        }).setScrollFactor(0).setDepth(SHOP_DEPTH+1);
-
-        this.shopBuyText = this.add.text(380, 230, "Buy Health Potion (2 gold)", {
-            fontSize: "18px",
-            fill: "#0f0"
-        }).setScrollFactor(0).setDepth(SHOP_DEPTH+1).setInteractive();
-
-        this.shopBuyText.on('pointerdown', () => {
-            this.buyPotion();
-        });
-
-        this.shopClose = this.add.text(480, 300, "[Close]", {
-            fontSize: "16px",
-            fill: "#ff4444"
-        }).setScrollFactor(0).setDepth(SHOP_DEPTH+1).setInteractive();
-
-        this.shopClose.on('pointerdown', () => {
-            this.closeShopMenu();
-        });
-    }
-
-    closeShopMenu() {
-        this.shopUI.destroy();
-        this.shopTitle.destroy();
-        this.shopBuyText.destroy();
-        this.shopClose.destroy();
-        this.shopUI = null;
-    }
-
-    buyPotion() {
-        if (this.potionCount >= 4) {
-            this.shopBuyText.setText("Max potions reached!");
-            return;
-        }
-
-        if (this.money < 2) {
-            this.shopBuyText.setText("Not enough gold!");
-            return;
-        }
-
-        this.money -= 2;
-        this.potionCount++;
-        this.updateMoneyText();
-
-        this.updatePotionUI();
-
-        this.shopBuyText.setText("Purchased!");
-
-        setTimeout(() => {
-            if (this.shopBuyText) {
-                this.shopBuyText.setText("Buy Health Potion");
-            }
-        }, 800);
-    }
-
     updatePotionUI() {
         this.potionCountText.setText("x" + this.potionCount);
     }
 
+    updateArrowUI() {
+        const { owned, arrows } = this.bow;
+        this.arrowIcon.setVisible(owned);
+        this.arrowCountText.setVisible(owned).setText("x" + arrows);
+        if (this.btnBow) {
+            this.btnBow.setVisible(owned);
+            this.btnBow.label.setVisible(owned);
+        }
+    }
+
     usePotion() {
+        if (this.shop.isOpen) return;
         if (this.potionCount <= 0) {
             return; 
         }
@@ -1155,163 +1025,364 @@ export class MainScene extends Phaser.Scene{
         };
     }
 
-    computeEnemyPath(enemy) {
-        const tileX = Math.floor(enemy.x / 32);
-        const tileY = Math.floor(enemy.y / 32);
-        const playerTileX = Math.floor(this.player.x / 32);
-        const playerTileY = Math.floor(this.player.y / 32);
+    // Walls are thousands of single tiles. Joining neighbours into long
+    // rectangles gives the physics engine far fewer bodies to check.
+    createWallBodies(layer, waterLayer) {
+        const rects = [];
+        // which 16px squares stop arrows: every wall and fence, but not water
+        this.arrowWalls = new Uint8Array((layer.width / 16) * (layer.height / 16));
+        this.arrowWallCols = layer.width / 16;
+        layer.forEachTile(tile => {
+            if (!tile || !tile.collides) return;
+            const group = tile.getCollisionGroup();
+            if (!group || !group.objects) return;
+            group.objects.forEach(o => {
+                const rect = { x: tile.pixelX + o.x, y: tile.pixelY + o.y, w: o.width, h: o.height };
+                rects.push(rect);
+                if (waterLayer.hasTileAt(tile.x, tile.y)) return;
+                for (let y = rect.y; y < rect.y + rect.h; y += 16) {
+                    for (let x = rect.x; x < rect.x + rect.w; x += 16) {
+                        this.arrowWalls[(y / 16) * this.arrowWallCols + x / 16] = 1;
+                    }
+                }
+            });
+        });
 
-        // clamp within map bounds
-        const width = this.grid[0].length;
-        const height = this.grid.length;
+        // side by side, same height
+        rects.sort((a, b) => a.y - b.y || a.h - b.h || a.x - b.x);
+        const rows = [];
+        rects.forEach(r => {
+            const last = rows[rows.length - 1];
+            if (last && last.y === r.y && last.h === r.h && last.x + last.w === r.x) last.w += r.w;
+            else rows.push(r);
+        });
 
-        const startX = Phaser.Math.Clamp(tileX, 0, width-1);
-        const startY = Phaser.Math.Clamp(tileY, 0, height-1);
-        const endX = Phaser.Math.Clamp(playerTileX, 0, width-1);
-        const endY = Phaser.Math.Clamp(playerTileY, 0, height-1);
+        // stacked, same width
+        rows.sort((a, b) => a.x - b.x || a.w - b.w || a.y - b.y);
+        const walls = [];
+        rows.forEach(r => {
+            const last = walls[walls.length - 1];
+            if (last && last.x === r.x && last.w === r.w && last.y + last.h === r.y) last.h += r.h;
+            else walls.push(r);
+        });
 
-        
-        const start = { x: startX, y: startY };
-        const end = { x: endX, y: endY };
-        enemy.path = this.pathfinder.findPath(start, end) || [];
-        enemy.nextPoint = enemy.path.length > 0 ? enemy.path.shift() : null;
+        walls.forEach(r => {
+            this.matter.add.rectangle(r.x + r.w / 2, r.y + r.h / 2, r.w, r.h, { isStatic: true });
+        });
     }
 
-    updateEnemyPath() {
-        this.enemies.forEach(enemy => {
-            if (!enemy.isDead) {
-                this.computeEnemyPath(enemy);
+    isArrowWall(x, y) {
+        const col = Math.floor(x / 16);
+        const row = Math.floor(y / 16);
+        if (col < 0 || row < 0 || col >= this.arrowWallCols) return true;
+        return this.arrowWalls[row * this.arrowWallCols + col] !== 0;
+    }
+
+    stopEnemy(enemy) {
+        if (enemy.isStatic()) return;
+        enemy.setVelocity(0);
+        enemy.setStatic(true);
+    }
+
+    updateEnemies(delta) {
+        const px = this.player.x;
+        const py = this.player.y;
+        const now = this.time.now;
+
+        this.flowField.setTarget(Math.floor(px / 32), Math.floor(py / 32));
+
+        for (const enemy of this.enemies) {
+            if (enemy.isDead) continue;
+
+            const distance = Math.hypot(enemy.x - px, enemy.y - py);
+
+            // far away: hide it, pause its animation and skip everything else
+            const asleep = distance > AWAKE_RANGE;
+            if (asleep !== enemy.asleep) {
+                enemy.asleep = asleep;
+                enemy.setActive(!asleep).setVisible(!asleep);
+                enemy.shadow.setVisible(!asleep);
+                if (asleep) {
+                    enemy.nextPoint = null;
+                    this.stopEnemy(enemy);
+                }
             }
-        });
+            if (asleep) continue;
+
+            if (enemy.depth !== enemy.y) {
+                enemy.setDepth(enemy.y);
+                enemy.shadow.setDepth(enemy.y - 1);
+            }
+            enemy.shadow.setPosition(enemy.x, enemy.y + (enemy.height * (1 - enemy.originY)) - 1);
+
+            if (this.combat.updateReeling(enemy, now, delta)) continue;
+
+            if (distance < CHASE_RANGE || now < enemy.alertUntil) {
+                this.chasePlayer(enemy, distance, now);
+            } else {
+                enemy.nextPoint = null;
+                this.stopEnemy(enemy);
+                enemy.anims.play('enemy1-idle', true);
+            }
+        }
+    }
+
+    chasePlayer(enemy, distance, now) {
+        // Every so often an enemy re-centres on its own tile before moving on. This
+        // frees it when something is in the way, and gives a moving player a chance to
+        // escape. Raise REPLAN_DELAY to make enemies more aggressive.
+        if (now > enemy.replanAt) {
+            enemy.replanAt = now + REPLAN_DELAY;
+            enemy.nextPoint = { x: Math.floor(enemy.x / 32), y: Math.floor(enemy.y / 32) };
+        }
+
+        if (!enemy.nextPoint) {
+            if (distance < ATTACK_RANGE) {
+                this.stopEnemy(enemy);
+                if (!enemy.attacking) this.enemyAttack(enemy);
+                return;
+            }
+
+            const tileX = Math.floor(enemy.x / 32);
+            const tileY = Math.floor(enemy.y / 32);
+            if (tileX === this.flowField.targetX && tileY === this.flowField.targetY) {
+                // same tile as the player: walk straight at them
+                this.moveEnemyTowards(enemy, this.player.x, this.player.y);
+                return;
+            }
+
+            enemy.nextPoint = this.flowField.nextStep(tileX, tileY);
+            if (!enemy.nextPoint) {
+                // no way to the player
+                this.stopEnemy(enemy);
+                enemy.anims.play('enemy1-idle', true);
+                return;
+            }
+        }
+
+        const tx = enemy.nextPoint.x * 32 + 16;
+        const ty = enemy.nextPoint.y * 32 + 16;
+        if (Math.hypot(tx - enemy.x, ty - enemy.y) < 12) {
+            enemy.nextPoint = null;
+        } else {
+            this.moveEnemyTowards(enemy, tx, ty);
+        }
+    }
+
+    moveEnemyTowards(enemy, tx, ty) {
+        const dx = tx - enemy.x;
+        const dy = ty - enemy.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        const vel = (enemy.speed * this.game.loop.delta) / 16;
+
+        if (enemy.isStatic()) enemy.setStatic(false);
+        enemy.setVelocity((dx / dist) * vel, (dy / dist) * vel);
+
+        if (Math.abs(dx) > Math.abs(dy)) {
+            enemy.anims.play(dx < 0 ? 'enemy1-walk-left' : 'enemy1-walk-right', true);
+        } else {
+            enemy.anims.play(dy < 0 ? 'enemy1-walk-up' : 'enemy1-walk-down', true);
+        }
     }
 
     createMobileControls() {
         const alpha = 0.35;
 
         const makeButton = (x, y, label) => {
-            const btn = this.add.circle(
-                x,
-                y,
-                35,
-                0xffffff,
-                alpha
-            );
+            const btn = this.add.circle(x, y, 35, 0xffffff, alpha);
 
             btn.setScrollFactor(0);
             btn.setDepth(999999999);
             btn.setInteractive();
 
-            const txt = this.add.text(
-                x,
-                y,
-                label,
-                {
-                    fontSize: '24px',
-                    color: '#000000',
-                    fontStyle: 'bold'
-                }
-            );
+            const txt = this.add.text(x, y, label, {
+                fontSize: "24px",
+                color: "#000000",
+                fontStyle: "bold",
+            });
 
             txt.setOrigin(0.5);
             txt.setScrollFactor(0);
             txt.setDepth(1000000000);
-            btn.label = txt;
 
+            btn.label = txt;
             return btn;
         };
 
         const makeButton2 = (x, y, label) => {
-            const btn = this.add.circle(
-                x,
-                y,
-                40,
-                0xffffff,
-                alpha
-            );
+            const btn = this.add.circle(x, y, 40, 0xffffff, alpha);
 
             btn.setScrollFactor(0);
             btn.setDepth(999999999);
             btn.setInteractive();
 
-            const txt = this.add.text(
-                x,
-                y,
-                label,
-                {
-                    fontSize: '24px',
-                    color: '#000000',
-                    fontStyle: 'bold'
-                }
-            );
+            const txt = this.add.text(x, y, label, {
+                fontSize: "24px",
+                color: "#000000",
+                fontStyle: "bold",
+            });
 
             txt.setOrigin(0.5);
             txt.setScrollFactor(0);
             txt.setDepth(1000000000);
-            btn.label = txt;
 
+            btn.label = txt;
             return btn;
         };
 
         const h = this.cameras.main.height;
         const w = this.cameras.main.width;
 
-        const baseX = 280;
-        const baseY = h - 200;
+        const joyHomeX = 260;
+        const joyHomeY = h - 180;
+        const radius = 70;
 
-        this.btnLeft  = makeButton(baseX - 60, baseY, '◀');
-        this.btnRight = makeButton(baseX + 60, baseY, '▶');
-        this.btnUp    = makeButton(baseX, baseY - 60, '▲');
-        this.btnDown  = makeButton(baseX, baseY + 60, '▼');
+        this.mobileControls.moveX = 0;
+        this.mobileControls.moveY = 0;
 
-        this.btnAttack = makeButton2(w - 230, h - 150, '⚔');
-        this.btnSprint = makeButton2(w - 320, h - 150, '⚡');
-        this.btnPotion = makeButton(w - 220, h - 400, '🧪');
+        this.joyBase = this.add
+            .circle(joyHomeX, joyHomeY, radius, 0xffffff, 0.25)
+            .setScrollFactor(0)
+            .setDepth(100000000);
 
-        this.btnTalk = makeButton(
-            w - 220,
-            h - 300,
-            '💬'
-        );
+        this.joyThumb = this.add
+            .circle(joyHomeX, joyHomeY, 30, 0xffffff, 0.6)
+            .setScrollFactor(0)
+            .setDepth(100000001);
+
+        this.joystickActive = false;
+        this.joyPointerId = null;
+        this._joyOriginX = joyHomeX;
+        this._joyOriginY = joyHomeY;
+
+        // Floating joystick activation
+        this.input.on("pointerdown", (pointer) => {
+            if (this.joystickActive) return;
+
+            // Only allow joystick on left half
+            if (pointer.x > w * 0.5) return;
+
+            this.joystickActive = true;
+            this.joyPointerId = pointer.id;
+
+            this._joyOriginX = joyHomeX;
+            this._joyOriginY = joyHomeY;
+
+            this.mobileControls.moveX = 0;
+            this.mobileControls.moveY = 0;
+
+            this.joyThumb.x = joyHomeX;
+            this.joyThumb.y = joyHomeY;
+
+            this.skipFirstJoyMove = true;
+
+            this.touchStartX = pointer.x;
+            this.touchStartY = pointer.y;
+        });
+
+        this.input.on("pointermove", (pointer) => {
+            // console.log(
+            //     "move",
+            //     pointer.id,
+            //     pointer.x,
+            //     pointer.y,
+            //     "origin",
+            //     this._joyOriginX,
+            //     this._joyOriginY
+            // );
+            
+            if (!this.joystickActive) return;
+            if (pointer.id !== this.joyPointerId) return;
+
+            if (this.skipFirstJoyMove) {
+                this.skipFirstJoyMove = false;
+                return;
+            }
+
+            let dx = pointer.x - this.touchStartX;
+            let dy = pointer.y - this.touchStartY;
+
+            const dist = Math.hypot(dx, dy);
+
+            if (dist > radius) {
+                dx = (dx / dist) * radius;
+                dy = (dy / dist) * radius;
+            }
+
+            this.joyThumb.setPosition(
+                this._joyOriginX + dx,
+                this._joyOriginY + dy
+            );
+
+            this.mobileControls.moveX = dx / radius;
+            this.mobileControls.moveY = dy / radius;
+        });
+
+        const stopJoystick = (pointer) => {
+            if (pointer.id !== this.joyPointerId) return;
+            this.releaseJoystick();
+        };
+
+        this.releaseJoystick = () => {
+            this.joystickActive = false;
+            this.joyPointerId = null;
+
+            this.mobileControls.moveX = 0;
+            this.mobileControls.moveY = 0;
+
+            this.joyBase.setPosition(joyHomeX, joyHomeY);
+            this.joyThumb.setPosition(joyHomeX, joyHomeY);
+        };
+
+        this.input.on("pointerup", stopJoystick);
+        this.input.on("pointerupoutside", stopJoystick);
+
+        // Action buttons
+        this.btnAttack = makeButton2(w - 230, h - 150, "⚔");
+        this.btnSprint = makeButton2(w - 320, h - 150, "⚡");
+        this.btnPotion = makeButton(w - 220, h - 400, "🧪");
+
+        this.btnTalk = makeButton(w - 220, h - 300, "💬");
         this.btnTalk.setVisible(false);
         this.btnTalk.label.setVisible(false);
 
-        const bindHold = (button, key) => {
+        // hold to draw, let go to shoot (hidden until the player owns a bow)
+        this.btnBow = makeButton(w - 230, h - 230, "🏹");
+        this.btnBow.setVisible(false);
+        this.btnBow.label.setVisible(false);
 
-            button.on('pointerdown', () => {
+        const bindHold = (button, key) => {
+            button.on("pointerdown", () => {
                 this.mobileControls[key] = true;
             });
 
-            button.on('pointerup', () => {
+            button.on("pointerup", () => {
                 this.mobileControls[key] = false;
             });
 
-            button.on('pointerout', () => {
+            button.on("pointerout", () => {
                 this.mobileControls[key] = false;
             });
 
-            button.on('pointerupoutside', () => {
+            button.on("pointerupoutside", () => {
                 this.mobileControls[key] = false;
             });
         };
 
-        bindHold(this.btnLeft, 'left');
-        bindHold(this.btnRight, 'right');
-        bindHold(this.btnUp, 'up');
-        bindHold(this.btnDown, 'down');
-        bindHold(this.btnSprint, 'sprint');
+        bindHold(this.btnSprint, "sprint");
+        bindHold(this.btnBow, "bow");
 
-        this.btnAttack.on('pointerdown', () => {
+        this.btnAttack.on("pointerdown", () => {
             this.attackMelee();
         });
 
-        this.btnPotion.on('pointerdown', () => {
+        this.btnPotion.on("pointerdown", () => {
             this.usePotion();
         });
 
-        this.btnTalk.on('pointerdown', () => {
-            if(this.isNearShop)
-            {
-                this.openShopMenu();
+        this.btnTalk.on("pointerdown", () => {
+            if (this.nearShop) {
+                this.shop.open(this.nearShop);
             }
         });
     }

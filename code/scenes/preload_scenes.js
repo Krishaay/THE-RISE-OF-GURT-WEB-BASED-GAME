@@ -19,6 +19,14 @@ export class PreloadScene extends Phaser.Scene {
             color: "#ffffff"
         }).setOrigin(0.5);
 
+        // The title font. The game still starts, with a plainer font, if it can't be loaded.
+        const font = new FontFace('Cinzel', 'url(assets/fonts/Cinzel-Bold.otf)', { weight: '400 900' });
+        document.fonts.add(font);
+        this.fontReady = Promise.race([
+            font.load().catch(() => console.warn('Could not load the title font')),
+            new Promise(resolve => setTimeout(resolve, 4000)),
+        ]);
+
         this.load.tilemapTiledJSON('map', 'assets/map/map.tmj');
         this.load.image('hyptosis', 'assets/main_assets/hyptosis.png');
         this.load.image('Slates', 'assets/main_assets/Slates v.2 [32x32px orthogonal tileset by Ivan Voirol].png');
@@ -30,7 +38,6 @@ export class PreloadScene extends Phaser.Scene {
         this.load.image('menu_bg', 'assets/UI/menubg.png')
 
         this.load.spritesheet('player', 'assets/Characters/character1.png', { frameWidth: 32, frameHeight: 32 });
-        this.load.spritesheet('sword', 'assets/weapons/sword.png', { frameWidth: 32, frameHeight: 32 });
         this.load.spritesheet('items', 'assets/UI/items_ui.png', {frameWidth: 32, frameHeight: 32 });
         this.load.spritesheet('shopkeeper', 'assets/Characters/shopkeeper.png', {frameWidth: 32, frameHeight: 32 });
         this.load.spritesheet('enemy1-walk', 'assets/Characters/Enemy1-walk.png', { frameWidth: 32, frameHeight: 32 });
@@ -42,7 +49,8 @@ export class PreloadScene extends Phaser.Scene {
         targets: this.children.list,
         duration: 300,
         onComplete: () => {
-            this.scene.start(SCENE_KEYS.MAINMENU_SCENE);
+            // text drawn before the font arrives would keep the wrong font
+            this.fontReady.then(() => this.scene.start(SCENE_KEYS.MAINMENU_SCENE));
         }
     });
 }
