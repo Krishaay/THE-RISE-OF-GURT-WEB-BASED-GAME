@@ -44,14 +44,14 @@
         },
         "map.tmj": {
             "scale": 1,
-            "selectedLayer": 6,
+            "selectedLayer": 9,
             "viewCenter": {
-                "x": 7136.5,
-                "y": 9956.5
+                "x": 4391.5,
+                "y": 8338.5
             }
         },
         "map.tmj#Slates": {
-            "scaleInDock": 0.75
+            "scaleInDock": 1
         },
         "map.tmj#collisionBlocks": {
             "scaleInDock": 1,
@@ -61,7 +61,7 @@
             "scaleInDock": 1
         },
         "map.tmj#hyptosis": {
-            "scaleInDock": 0.33,
+            "scaleInDock": 0.75,
             "scaleInEditor": 1
         },
         "map.tmj#terrain": {

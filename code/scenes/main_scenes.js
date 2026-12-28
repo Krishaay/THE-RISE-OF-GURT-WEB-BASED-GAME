@@ -3,13 +3,16 @@ import { SCENE_KEYS } from "./scene-keys.js";
 import { FlowField } from "./flowfield.js";
 import { PlayerCombat } from "./combat.js";
 import { SprintEffects } from "./sprint.js";
+import { PlayerMotion, RUN_SPEED, WALK_SPEED } from "./motion.js";
 import { ShopMenu } from "./shop.js";
 import { PlayerBow } from "./bow.js";
 import { PlayerBars } from "./bars.js";
+import { Graves, RISE_RANGE } from "./graves.js";
 
 const CHASE_RANGE = 350;  // enemies closer than this chase the player
-const AWAKE_RANGE = 600;  // enemies further than this are off screen: hidden and paused
+const AWAKE_RANGE = 600;  // enemies further than this are off screen: buried and paused
 const ATTACK_RANGE = 20;
+const ATTACK_REACH = 10;  // how far in front of an enemy its hit area is centred
 const REPLAN_DELAY = 600; // ms
 
 export class MainScene extends Phaser.Scene{
@@ -96,97 +99,6 @@ export class MainScene extends Phaser.Scene{
 
         this.vxp = 0;
         this.vyp = 0;
-
-
-
-        // player anims
-        createOnce('walk-down', {
-            frames: this.anims.generateFrameNumbers('player', { start: 0, end: 2 }),
-            frameRate: 8,
-            repeat: -1
-        });
-
-        createOnce('walk-left', {
-            frames: this.anims.generateFrameNumbers('player', { start: 3, end: 5 }),
-            frameRate: 8,
-            repeat: -1
-        });
-
-        createOnce('walk-right', {
-            frames: this.anims.generateFrameNumbers('player', { start: 6, end: 8 }),
-            frameRate: 8,
-            repeat: -1
-        });
-
-        createOnce('walk-up', {
-            frames: this.anims.generateFrameNumbers('player', { start: 9, end: 11 }),
-            frameRate: 8,
-            repeat: -1
-        });
-
-        createOnce('walk-downright', {
-            frames: this.anims.generateFrameNumbers('player', { start: 12, end: 14 }),
-            frameRate: 8,
-            repeat: -1
-        });
-
-        createOnce('walk-downleft', {
-            frames: this.anims.generateFrameNumbers('player', { start: 15, end: 17 }),
-            frameRate: 8,
-            repeat: -1
-        });
-
-        createOnce('walk-upleft', {
-            frames: this.anims.generateFrameNumbers('player', { start: 18, end: 20 }),
-            frameRate: 8,
-            repeat: -1
-        });
-
-        createOnce('walk-upright', {
-            frames: this.anims.generateFrameNumbers('player', { start: 21, end: 23 }),
-            frameRate: 8,
-            repeat: -1
-        });
-
-        createOnce('idle-down', {
-            frames: [{ key: 'player', frame: 1 }],
-            frameRate: 1
-        });
-
-        createOnce('idle-downright', {
-            frames: [{ key: 'player', frame: 13 }],
-            frameRate: 1
-        });
-
-        createOnce('idle-downleft', {
-            frames: [{ key: 'player', frame: 16 }],
-            frameRate: 1
-        });
-
-        createOnce('idle-up', {
-            frames: [{ key: 'player', frame: 10 }],
-            frameRate: 1
-        });
-
-        createOnce('idle-upleft', {
-            frames: [{ key: 'player', frame: 10 }],
-            frameRate: 19
-        });
-
-        createOnce('idle-upright', {
-            frames: [{ key: 'player', frame: 10 }],
-            frameRate: 22
-        });
-
-        createOnce('idle-left', {
-            frames: [{ key: 'player', frame: 4 }],
-            frameRate: 1
-        });
-
-        createOnce('idle-right', {
-            frames: [{ key: 'player', frame: 7 }],
-            frameRate: 1
-        });
 
         this.keys = this.input.keyboard.addKeys({
             up: Phaser.Input.Keyboard.KeyCodes.W,
@@ -437,7 +349,9 @@ export class MainScene extends Phaser.Scene{
         this.sortables.add(this.player);
         this.combat = new PlayerCombat(this);
         this.bow = new PlayerBow(this, (x, y) => this.isArrowWall(x, y));
+        this.motion = new PlayerMotion(this);
         this.sprintEffects = new SprintEffects(this);
+        this.graves = new Graves(this); // after the combat, which draws the dirt texture
         this.lastDirection = 'down';
 
         const enemyPositions = [
@@ -499,6 +413,7 @@ export class MainScene extends Phaser.Scene{
             shadow.setOrigin(0.5, 0.5);
             shadow.setDepth(enemy.depth - 1);
             enemy.shadow = shadow;
+            this.graves.bury(enemy);
 
             this.enemies.push(enemy);
         });
@@ -596,8 +511,7 @@ export class MainScene extends Phaser.Scene{
         this.lastUpdate = time;
 
         this.player.setVelocity(0);
-        let baseSpeed = 110;
-        let speed = baseSpeed;
+        let speed = WALK_SPEED;
         let sprinting = false;
         const dist = (speed * delta) / 1000;
 
@@ -610,7 +524,7 @@ export class MainScene extends Phaser.Scene{
             this.playerShadow.setDepth(this.player.depth - 1);
         }
 
-        this.playerShadow.setPosition(this.player.x, this.player.y);
+        this.playerShadow.setPosition(Math.floor(this.player.x), Math.floor(this.player.y));
 
         let vx = 0;
         let vy = 0;
@@ -674,7 +588,7 @@ export class MainScene extends Phaser.Scene{
 
         if ((this.sprintKey.isDown || this.mobileControls.sprint) && this.playerStamina > 5 && (vx !== 0 || vy !== 0) && !this.bow.drawing) {
             sprinting = true;
-            speed = 150;
+            speed = RUN_SPEED;
             this.playerStamina -= 20 * (delta / 1000);
             this.lastStaminaUseTime = time;
             if (this.playerStamina < 0) this.playerStamina = 0;
@@ -689,15 +603,9 @@ export class MainScene extends Phaser.Scene{
         this.bars.update(delta);
 
         const running = sprinting && !this.combat.attacking && !this.player.dead;
-        if (this.combat.attacking || this.player.dead) {
-            // the swing controls the player's pose and facing
-        } else if (!direction) {
-            this.player.anims.play('idle-' + this.lastDirection, true);
-        } else {
-            this.player.anims.play((running ? 'run-' : 'walk-') + direction, true);
-            this.lastDirection = direction;
-        }
-        this.sprintEffects.update(running, direction, delta);
+        // a swing controls the player's pose and facing until it ends
+        const free = !this.combat.attacking && !this.player.dead;
+        if (free && direction) this.lastDirection = direction;
 
         if(vx != 0){this.vxp = vx;}
         if(vy != 0){this.vyp = vy;}
@@ -710,8 +618,11 @@ export class MainScene extends Phaser.Scene{
         this.player.setFixedRotation();
 
         speed *= this.bow.moveScale;
-        const velX = vx * speed * (delta / 1000);
-        const velY = vy * speed * (delta / 1000);
+        this.motion.steer(vx * speed, vy * speed, delta);
+        this.motion.update(running, this.combat.hitStop > 0 ? 0 : delta); // he freezes along with a hit
+        this.sprintEffects.update(running, direction, delta);
+        const velX = this.motion.vx * (delta / 1000);
+        const velY = this.motion.vy * (delta / 1000);
         const velocity = this.combat.adjustVelocity(velX, velY, delta);
         this.player.setVelocity(velocity.x, velocity.y);
 
@@ -766,7 +677,7 @@ export class MainScene extends Phaser.Scene{
 
     attackMelee() {
         if (this.shop.isOpen) return;
-        this.combat.attack();
+        this.combat.attack(this.sprintKey.isDown || this.mobileControls.sprint);
     }
 
     enemyAttack(enemy) {
@@ -783,9 +694,10 @@ export class MainScene extends Phaser.Scene{
 
         enemy.anims.play(animKey, true);
 
-        //attack hitbox
+        //attack hitbox, on the side the player is on
+        const aim = Math.atan2(this.player.y - enemy.y, this.player.x - enemy.x);
         const hitbox = this.matter.add.rectangle(
-            enemy.x, enemy.y + 10, 24, 24, { isSensor: true, label: 'enemyAttackHitbox' }
+            enemy.x + Math.cos(aim) * ATTACK_REACH, enemy.y + Math.sin(aim) * ATTACK_REACH, 24, 24, { isSensor: true, label: 'enemyAttackHitbox' }
         );
 
         this.time.delayedCall(300, () => {
@@ -829,13 +741,8 @@ export class MainScene extends Phaser.Scene{
             this.time.delayedCall(20000, () => { // 20 seconds
                 enemy.health = 100;
                 enemy.setPosition(enemy.spawnX, enemy.spawnY);
-                enemy.setStatic(true);
-                enemy.attacking = false;
                 enemy.isDead = false;
-
-                enemy.setVisible(true);
-                enemy.shadow.setVisible(true);
-                enemy.anims.play('enemy1-idle', true);
+                this.graves.bury(enemy);
             });
 
         } else {
@@ -857,65 +764,43 @@ export class MainScene extends Phaser.Scene{
         
 
         if (this.playerhealth <= 0) {
-            this.playerhealth = 0;
-            this.updateHealthBar();
-            this.player.dead = true;
-
-            // Freeze player
-            this.player.setTint(0x000000);
-            this.player.anims.stop();
-            this.player.setStatic(true);
-
-            // Dark overlay
-            const overlay = this.add.rectangle(
-                this.cameras.main.width / 2,
-                this.cameras.main.height / 2,
-                this.cameras.main.width,
-                this.cameras.main.height,
-                0x000000,
-                0.75
-            )
-            .setScrollFactor(0)
-            .setDepth(9999999);
-
-            // YOU DIED text
-            const deathText = this.add.text(
-                this.cameras.main.width / 2,
-                this.cameras.main.height / 2 - 50,
-                "YOU DIED",
-                {
-                    fontSize: "48px",
-                    color: "#ff0000",
-                    fontStyle: "bold"
-                }
-            )
-            .setOrigin(0.5)
-            .setScrollFactor(0)
-            .setDepth(10000000);
-
-            // Main Menu button
-            const menuButton = this.add.text(
-                this.cameras.main.width / 2,
-                this.cameras.main.height / 2 + 40,
-                "Main Menu",
-                {
-                    fontSize: "28px",
-                    backgroundColor: "#333333",
-                    color: "#ffffff",
-                    padding: { x: 20, y: 10 }
-                }
-            )
-            .setOrigin(0.5)
-            .setScrollFactor(0)
-            .setDepth(10000000)
-            .setInteractive({ useHandCursor: true });
-
-            menuButton.on("pointerdown", () => {
-                this.scene.start(SCENE_KEYS.MAINMENU_SCENE);
-            });
-
-            return;
+            this.killPlayer();
         }
+    }
+
+    killPlayer() {
+        const { player } = this;
+        const camera = this.cameras.main;
+        player.dead = true;
+
+        // let go of everything, like when pausing
+        this.input.keyboard.resetKeys();
+        if (this.releaseJoystick) this.releaseJoystick();
+        this.mobileControls.sprint = false;
+        this.mobileControls.bow = false;
+
+        player.anims.stop();
+        player.setStatic(true);
+        player.setTintFill(0xffffff);
+        this.graves.markPlayer(player);
+        this.tweens.add({ targets: this.playerShadow, alpha: 0, duration: 300 });
+
+        // clear the screen: everything pinned to the camera is part of the HUD
+        const hud = this.children.list.filter(child => child.scrollFactorX === 0);
+        this.tweens.add({ targets: hud, alpha: 0, duration: 200 });
+
+        // move in on the grave while the colour drains away
+        camera.shake(220, 0.008);
+        this.tweens.add({ targets: camera, zoom: 2.4, delay: 200, duration: 2200, ease: 'Sine.easeInOut' });
+        if (this.renderer.type === Phaser.WEBGL) {
+            const colour = camera.postFX.addColorMatrix();
+            this.tweens.addCounter({
+                from: 0, to: -0.8, duration: 1400,
+                onUpdate: tween => colour.saturate(tween.getValue()),
+            });
+        }
+
+        this.scene.launch(SCENE_KEYS.DEATH_SCENE, { score: this.score, money: this.money });
     }
 
     showDamageText(x, y, amount, color = '#ff3c00', size = 15) {
@@ -994,7 +879,7 @@ export class MainScene extends Phaser.Scene{
     }
 
     usePotion() {
-        if (this.shop.isOpen) return;
+        if (this.shop.isOpen || this.player.dead) return;
         if (this.potionCount <= 0) {
             return; 
         }
@@ -1100,14 +985,15 @@ export class MainScene extends Phaser.Scene{
             const asleep = distance > AWAKE_RANGE;
             if (asleep !== enemy.asleep) {
                 enemy.asleep = asleep;
-                enemy.setActive(!asleep).setVisible(!asleep);
-                enemy.shadow.setVisible(!asleep);
-                if (asleep) {
-                    enemy.nextPoint = null;
-                    this.stopEnemy(enemy);
-                }
+                enemy.setActive(!asleep);
+                if (asleep) this.graves.bury(enemy); // back underground, to rise again later
             }
             if (asleep) continue;
+
+            if (enemy.buried) {
+                if (distance < RISE_RANGE && !this.player.dead) this.graves.rise(enemy);
+                continue;
+            }
 
             if (enemy.depth !== enemy.y) {
                 enemy.setDepth(enemy.y);
@@ -1117,7 +1003,7 @@ export class MainScene extends Phaser.Scene{
 
             if (this.combat.updateReeling(enemy, now, delta)) continue;
 
-            if (distance < CHASE_RANGE || now < enemy.alertUntil) {
+            if (!this.player.dead && (distance < CHASE_RANGE || now < enemy.alertUntil)) {
                 this.chasePlayer(enemy, distance, now);
             } else {
                 enemy.nextPoint = null;

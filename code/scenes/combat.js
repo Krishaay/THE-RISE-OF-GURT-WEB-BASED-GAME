@@ -8,20 +8,27 @@ const SWINGS = [
     { windup: 40,  swing: 110, recover: 120, dir: -1, arc: 105, lunge: 1.6, damage: 25, knock: 3, knockTime: 130, hitStop: 50,  shake: 0.002, scale: 1,   slash: 'slash' },
     { windup: 120, swing: 130, recover: 220, dir: 1,  arc: 135, lunge: 3,   damage: 50, knock: 7, knockTime: 220, hitStop: 110, shake: 0.007, scale: 1.2, slash: 'slash-heavy' },
 ];
+// Secret attack, on sprint + attack: spins all the way round and hits everything nearby.
+// Kept out of the controls list and the README on purpose, so players find it themselves.
+const SPIN = {
+    spin: true, turns: 2, stamina: 40, walk: 0.8,
+    windup: 130, swing: 420, recover: 260, dir: 1, arc: 180, lunge: 0, damage: 60, knock: 9, knockTime: 260, hitStop: 80, shake: 0.007, scale: 1.35, slash: 'slash-spin',
+};
+const SPIN_PULL_BACK = 0.7;   // radians
 const REACH = 44;             // how far a swing hits, in pixels
 const STAMINA_COST = 10;
 const COMBO_WINDOW = 400;     // time after a swing in which the next one continues the combo
 const MOVE_WHILE_SWINGING = 0.35;
 
 export const FACING = {
-    right:     { angle: 0,    frame: 6 },
-    downright: { angle: 45,   frame: 12 },
-    down:      { angle: 90,   frame: 0 },
-    downleft:  { angle: 135,  frame: 15 },
-    left:      { angle: 180,  frame: 3 },
-    upleft:    { angle: -135, frame: 18 },
-    up:        { angle: -90,  frame: 9 },
-    upright:   { angle: -45,  frame: 21 },
+    right:     { angle: 0 },
+    downright: { angle: 45 },
+    down:      { angle: 90 },
+    downleft:  { angle: 135 },
+    left:      { angle: 180 },
+    upleft:    { angle: -135 },
+    up:        { angle: -90 },
+    upright:   { angle: -45 },
 };
 
 const SLASH_SIZE = 96;
@@ -101,6 +108,11 @@ function createTextures(scene) {
     createSword(scene);
     createSlash(scene, 'slash', 105, [[255, 255, 255, 255], [178, 226, 255, 235], [96, 158, 236, 150]]);
     createSlash(scene, 'slash-heavy', 135, [[255, 255, 240, 255], [255, 214, 92, 240], [255, 122, 40, 170]]);
+    createSlash(scene, 'slash-spin', 135, [[255, 255, 255, 255], [214, 160, 255, 240], [140, 74, 226, 170]]);
+    drawPixels(scene, 'spin-ring', 96, 96, (x, y) => {
+        const r = Math.hypot(x - 47.5, y - 47.5);
+        return r > 47 || r < 42 ? null : r > 44 ? [255, 255, 255, 255] : [190, 120, 255, 200];
+    });
     // four-pointed impact star
     drawPixels(scene, 'impact', 33, 33, (x, y) => {
         const ax = Math.abs(x - 16), ay = Math.abs(y - 16);
@@ -118,6 +130,7 @@ export class PlayerCombat {
 
         this.blade = scene.add.image(0, 0, 'blade').setOrigin(0.1, 0.5).setVisible(false);
         this.slash = scene.add.image(0, 0, 'slash', 0).setVisible(false);
+        this.slash2 = scene.add.image(0, 0, 'slash-spin', 0).setVisible(false); // other half of the spin's ring
         this.sparks = scene.add.particles(0, 0, 'chip', {
             speed: { min: 90, max: 240 }, lifespan: { min: 120, max: 260 },
             scale: { start: 1, end: 0.2 }, tint: [0xffffff, 0xffe28a, 0xffa53c], emitting: false,
@@ -131,7 +144,7 @@ export class PlayerCombat {
         this.swing = null;
         this.combo = 0;
         this.lastSwingEnd = -Infinity;
-        this.queued = false;
+        this.queued = null; // 'swing' or 'spin'
         this.hitStop = 0;
     }
 
@@ -140,40 +153,52 @@ export class PlayerCombat {
     }
 
     // Called on key press / button tap. A tap during a swing queues the next one.
-    attack() {
+    attack(spin = false) {
         if (this.scene.player.dead) return;
-        if (this.swing) this.queued = true;
-        else this.startSwing();
+        if (this.swing) this.queued = spin ? 'spin' : 'swing';
+        else this.startSwing(spin);
     }
 
-    startSwing() {
+    startSwing(spin = false) {
         const { scene } = this;
-        this.queued = false;
+        this.queued = null;
+        // too tired to spin: a normal swing instead
+        if (spin && scene.playerStamina >= SPIN.stamina) {
+            scene.playerStamina -= SPIN.stamina;
+            this.combo = 0;
+            this.beginMove(SPIN);
+            return true;
+        }
         if (scene.playerStamina < STAMINA_COST) {
             this.combo = 0;
             scene.bars.noStamina();
             return false;
         }
         scene.playerStamina -= STAMINA_COST;
-        scene.updateStaminaBar();
 
         if (scene.time.now - this.lastSwingEnd > COMBO_WINDOW) this.combo = 0;
         const move = SWINGS[this.combo];
         this.combo = (this.combo + 1) % SWINGS.length;
+        this.beginMove(move);
+        return true;
+    }
 
+    beginMove(move) {
+        const { scene } = this;
+        scene.updateStaminaBar();
         const facing = FACING[scene.lastDirection];
         this.swing = { move, facing, aim: rad(facing.angle), time: 0, hit: new Set() };
-        scene.player.anims.stop();
         this.slash.setTexture(move.slash, 0);
-        return true;
     }
 
     endSwing() {
         this.swing = null;
-        this.queued = false;
+        this.queued = null;
         this.lastSwingEnd = this.scene.time.now;
         this.blade.setVisible(false);
         this.slash.setVisible(false);
+        this.slash2.setVisible(false);
+        this.scene.motion.endStrike();
     }
 
     // Changes the player's walking velocity while a swing is going on.
@@ -182,11 +207,12 @@ export class PlayerCombat {
         if (this.hitStop > 0) return { x: 0, y: 0 };
 
         const { move, aim, time, hit } = this.swing;
+        const walk = move.walk || MOVE_WHILE_SWINGING;
         const lunging = time >= move.windup && time < move.windup + move.swing && hit.size === 0;
         const push = lunging ? move.lunge * Math.min(delta / 16.67, 1.5) : 0;
         return {
-            x: vx * MOVE_WHILE_SWINGING + Math.cos(aim) * push,
-            y: vy * MOVE_WHILE_SWINGING + Math.sin(aim) * push,
+            x: vx * walk + Math.cos(aim) * push,
+            y: vy * walk + Math.sin(aim) * push,
         };
     }
 
@@ -206,10 +232,15 @@ export class PlayerCombat {
         const swingEnd = move.windup + move.swing;
 
         if (swing.time >= move.windup && swing.time < swingEnd + 30) this.hitEnemies();
+        if (move.spin && !swing.burst && swing.time >= move.windup) {
+            swing.burst = true;
+            this.spinBurst();
+        }
 
         if (this.queued && swing.time >= swingEnd + move.recover * 0.4) {
+            const spin = this.queued === 'spin';
             this.endSwing();
-            if (!this.startSwing()) return;
+            if (!this.startSwing(spin)) return;
         } else if (swing.time >= swingEnd + move.recover) {
             this.endSwing();
             return;
@@ -225,7 +256,10 @@ export class PlayerCombat {
         const sweep = Phaser.Math.Easing.Quadratic.Out(Phaser.Math.Clamp(swingTime / move.swing, 0, 1));
 
         let angle;
-        if (swingTime < 0) {
+        if (move.spin) {
+            const pull = -SPIN_PULL_BACK * Phaser.Math.Easing.Quadratic.Out(Math.min(1, time / move.windup));
+            angle = pull + (SPIN_PULL_BACK + move.turns * Math.PI * 2) * sweep;
+        } else if (swingTime < 0) {
             // pull back
             angle = -arc * (0.75 + 0.4 * Phaser.Math.Easing.Quadratic.Out(time / move.windup));
         } else if (swingTime < move.swing) {
@@ -245,8 +279,8 @@ export class PlayerCombat {
         const { sweep, angle } = this.bladePose();
         const rotation = aim + angle;
 
-        const cx = player.x;
-        const cy = player.y - 9;
+        const cx = Math.floor(player.x); // whole pixels, like motion.js
+        const cy = Math.floor(player.y) - 9;
         const recovering = Math.max(0, (swingTime - move.swing) / move.recover);
 
         this.blade
@@ -271,16 +305,69 @@ export class PlayerCombat {
             this.slash
                 .setFrame(slashFrame)
                 .setPosition(cx, cy)
-                .setRotation(aim)
+                .setRotation(move.spin ? rotation - rad(135) : aim) // the spin's trail follows the blade
                 .setFlipY(move.dir < 0)
                 .setScale(move.scale);
             const slashDepth = player.y + (facing.angle < 0 ? -0.6 : 0.6);
             if (this.slash.depth !== slashDepth) this.slash.setDepth(slashDepth);
         }
+        this.slash2.setVisible(showSlash && !!move.spin);
+        if (this.slash2.visible) {
+            this.slash2.setFrame(slashFrame).setPosition(cx, cy).setScale(move.scale).setAlpha(0.6)
+                .setRotation(this.slash.rotation + Math.PI);
+            const depth = player.y - 0.6;
+            if (this.slash2.depth !== depth) this.slash2.setDepth(depth);
+        }
 
-        // step into the swing
-        // (setTexture, because the player may have been using the run images)
-        player.setTexture('player', facing.frame + (swingTime < 0 ? 0 : 2));
+        this.poseBody(angle, rotation);
+    }
+
+    // Winds his body up, throws it into the swing and lets it settle.
+    poseBody(angle, rotation) {
+        const { move, aim, time } = this.swing;
+        const swingTime = time - move.windup;
+        const heavy = move.damage > 25;
+        const cos = Math.cos(aim), sin = Math.sin(aim);
+        const pose = {
+            aim, body: aim + angle * 0.32, head: aim + angle * 0.12,
+            gripX: Math.cos(rotation) * 9, gripY: Math.sin(rotation) * 7, behind: Math.sin(rotation) < -0.2,
+            hold: 1, stance: 0, leanX: 0, leanY: 0,
+        };
+        const recovering = swingTime >= move.swing;
+        if (move.spin) {
+            const spinning = swingTime >= 0 && !recovering;
+            Object.assign(pose, {
+                body: rotation, head: rotation, aim: rotation, // he whirls round as one piece
+                stance: spinning ? 3 : 4,
+            });
+        } else if (swingTime < 0) {
+            Object.assign(pose, { leanX: -cos * 2, leanY: -sin, stance: move.dir * 2 });
+        } else {
+            const reach = recovering ? 0.4 : 1;
+            const push = (heavy ? 4.5 : 3.2) * reach;
+            Object.assign(pose, {
+                leanX: cos * push, leanY: 0.5 + sin * push * 0.4,
+                stance: move.dir * (heavy ? 6.5 : 5) * (recovering ? 0.75 : 1),
+            });
+        }
+        this.scene.motion.strike(pose);
+    }
+
+    // A ring of force and dust as the spin starts.
+    spinBurst() {
+        const { scene } = this;
+        const { x, y } = scene.player;
+        const ring = scene.add.image(x, y - 4, 'spin-ring').setDepth(y - 1.2).setScale(0.3).setAlpha(0.9);
+        scene.tweens.add({
+            targets: ring, scale: 1.7, alpha: 0, duration: 420, ease: 'Cubic.easeOut', onComplete: () => ring.destroy(),
+        });
+        const { dust } = scene.sprintEffects;
+        dust.setEmitterAngle({ min: 0, max: 360 });
+        for (let i = 0; i < 8; i++) {
+            const a = i * Math.PI / 4;
+            dust.emitParticleAt(x + Math.cos(a) * 16, y + 4 + Math.sin(a) * 10, 2);
+        }
+        scene.cameras.main.shake(140, 0.003);
     }
 
     hitEnemies() {
@@ -291,7 +378,7 @@ export class PlayerCombat {
         const blade = this.bladePose().angle * move.dir;
 
         for (const enemy of scene.enemies) {
-            if (enemy.isDead || enemy.asleep || swing.hit.has(enemy)) continue;
+            if (enemy.isDead || enemy.asleep || enemy.buried || swing.hit.has(enemy)) continue;
             const dx = enemy.x - player.x;
             const dy = enemy.y - player.y;
             const distance = Math.hypot(dx, dy);
@@ -299,7 +386,10 @@ export class PlayerCombat {
 
             const angle = Math.atan2(dy, dx);
             const off = Phaser.Math.Angle.Wrap(angle - aim) * move.dir;
-            if (distance > 14) {
+            if (move.spin) {
+                // the blade reaches every side during the first turn
+                if (distance > 14 && Phaser.Math.Angle.Normalize(Math.atan2(dy, dx) - aim) > blade) continue;
+            } else if (distance > 14) {
                 if (Math.abs(off) > rad(move.arc)) continue;
                 if (off > blade) continue; // the blade hasn't got there yet
             }

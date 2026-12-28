@@ -3,4 +3,5 @@ export const SCENE_KEYS = Object.freeze({
     MAINMENU_SCENE: 'MAINMENU_SCENE',
     MAIN_SCENE: 'MAIN_SCENE',
     PAUSE_SCENE: 'PAUSE_SCENE',
+    DEATH_SCENE: 'DEATH_SCENE',
 });

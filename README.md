@@ -19,7 +19,7 @@ A top-down action RPG for desktop and mobile browsers, written in plain JavaScri
 
 ## Architecture
 
-The game is split into four Phaser scenes: `PRELOAD → MAINMENU → MAIN`, with `PAUSE` drawn over a frozen `MAIN`.
+The game is split into five Phaser scenes: `PRELOAD → MAINMENU → MAIN`, with `PAUSE` drawn over a frozen `MAIN` and `DEATH` over the spot where the player fell.
 
 `MainScene` owns the world and the update loop. Each feature is a class that `MainScene` creates:
 
@@ -32,10 +32,14 @@ code/
     ├── mainmenu_scenes.js   Main menu
     ├── main_scenes.js       World, input, enemy AI, update loop
     ├── pause.js             Pause scene
+    ├── death.js             Death screen
     ├── flowfield.js         FlowField: enemy pathfinding
     ├── combat.js            PlayerCombat: sword combo, hits, knockback
     ├── bow.js               PlayerBow: drawing, aiming, arrows
-    ├── sprint.js            Run animation and motion trail
+    ├── graves.js            Graves: rising skeletons, the player's gravestone
+    ├── motion.js            PlayerMotion: smooth movement, leaning, step timing
+    ├── player-rig.js        Draws the player from posed parts
+    ├── sprint.js            Dust and motion trail
     ├── bars.js              PlayerBars: health and stamina
     ├── shop.js              ShopMenu: both shops
     ├── panel.js             Shared menu panel
@@ -63,16 +67,16 @@ Arrows don't use physics bodies. They move in steps of at most 6 px and check a 
 - **Combo:** three swings, each with its own wind-up, swing and recovery times. Pressing attack during a swing queues the next one.
 - **Hit detection:** an enemy is hit when the blade's current angle reaches it, not all at once when the swing starts.
 - **Impact:** hits briefly freeze the swing and the enemy, then add camera shake, sparks and knockback. The third swing is the heaviest.
-- **Bow:** draw time sets damage, speed and range. Aim assist picks the best target within 24° of where the player faces (wider up close), if no wall is in the way.
+- **Bow:** draw time sets damage, speed and range. Aim assist picks the best target within 60° of where the player faces (wider up close), if no wall is in the way. It marks that enemy, keeps to it while the bow is drawn, and aims ahead of it if it is walking.
 
 ### Generated art
 
-The sword, slash trails, bow, arrows and HUD icons are drawn pixel by pixel into canvas textures at runtime, so they add no image downloads. The run animation is also built at runtime, by rearranging pixels from the walk sprites.
+The sword, slash trails, bow, arrows, gravestone and HUD icons are drawn pixel by pixel into canvas textures at runtime, so they add no image downloads. The player is redrawn every frame from posed parts: the head comes from the sprite sheet, while the legs, arms and lean follow his step and speed. That lets walking, running, turning and stopping blend into each other.
 
 ### Performance
 
 - Empty map cells are loaded as `null`, which avoids creating about 1.6 million tile objects.
-- Enemies more than 600 px away are hidden, and their AI, animation and movement stop.
+- Enemies stay underground until the player is within 190 px. More than 600 px away they are buried again, and their AI, animation and movement stop.
 - Sprite depth is set only when it changes, because every change makes Phaser sort the scene again.
 - The health and stamina bars redraw only when a visible pixel would change.
 
